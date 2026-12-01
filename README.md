@@ -15,8 +15,9 @@ container environment, and the complete vLLM command line.
 The vLLM image is Tinfoil's
 [`confidential-kimi-k3-1-pro`](https://github.com/tinfoilsh/confidential-kimi-k3-1-pro)
 v0.0.3 image, pinned by digest. Its environment and flags are Tinfoil's, with two
-additions: vLLM returns `X-Request-Id`, and the model is also served as
-`moonshotai/Kimi-K3.1-Pro`.
+additions and one removal: vLLM returns `X-Request-Id`, the model is also served
+as `moonshotai/Kimi-K3.1-Pro`, and vLLM does not take `mm_processor_kwargs` from
+requests (no `--trust-request-mm-kwargs`, from v0.0.2).
 
 The release workflow uses Tinfoil's pinned measurement action to publish a
 Sigstore-signed deployment record and expected TDX measurements. A verifier
