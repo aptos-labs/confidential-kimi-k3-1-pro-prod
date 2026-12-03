@@ -1,4 +1,4 @@
-cvm-version: 0.11.0
+cvm-version: 0.14.19
 shim:
   upstream-container: kimi-k3-1-pro
   upstream-port: 8001
@@ -101,7 +101,6 @@ containers:
   - --enable-prompt-tokens-details
   - --enable-force-include-usage
   - --enable-request-id-headers
-  - --trust-request-mm-kwargs
   - --scheduling-policy
   - priority
   - --port
