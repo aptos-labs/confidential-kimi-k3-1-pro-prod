@@ -32,17 +32,17 @@ models:
   repo: moonshotai/Kimi-K3.1-Pro@6d0a0202956796543364d666ab19c6ad1a494ee1
   mpk: 8d9c355a94e60f43598713759028328bbe795336f2700799d0ff4f3898e785e0_1561355993088_97fb42e4-45a9-5745-813b-61cb6ddb043d
 - name: kimi-k3-1-pro-dspark
-  repo: Inferact/Kimi-K3.1-Pro-DSpark-preview@5e654fbe920278f228a89519b06b2680aa56480f
-  mpk: 37e89ad461fa86eddb78d2552fc7ddcfff6a5543086c08c8d03164609b2a65ba_5373530112_7541c4f3-f223-5637-a64d-70970f59d421
+  repo: Inferact/Kimi-K3.1-Pro-DSpark@50f5a10c9385fb9a225c534dda8f7a1f5ae87110
+  mpk: 21feec967b8434c6c019534aa1035c70e70807282ba41113668d18d462a954af_4959981568_d82e8ccf-df66-53f9-9eb2-343a99ff0fcb
 containers:
 - name: kimi-k3-1-pro
-  image: ghcr.io/tinfoilsh/confidential-kimi-k31-pro@sha256:a74bdc3660cd5aaca97528e8e07930e7117b9f0d0cdb6dbde84745d02a09ffde
+  image: ghcr.io/aptos-labs/confidential-kimi-k3-1-pro-prod@sha256:ce01b45bd02434e5408e6a68f067d2475ab861e1e1c8d955dfc48aaddee18899
   runtime: nvidia
   read_only: true
   gpus: all
   restart: always
   env:
-  - VLLM_DISABLE_UVA: '1'
+  - VLLM_CONFIDENTIAL_COMPUTE: '1'
   - VLLM_KIMI_K3_LATENT_MOE_TAIL_FUSION: '0'
   - VLLM_ALLREDUCE_USE_SYMM_MEM: '0'
   - VLLM_ALLREDUCE_USE_FLASHINFER: '1'
@@ -55,7 +55,6 @@ containers:
   - VLLM_USE_DIRECT_DCP_Q_GATHER: '0'
   - VLLM_USE_DIRECT_DCP_KV_GATHER: '0'
   - VLLM_ENGINE_READY_TIMEOUT_S: '3600'
-  - VLLM_USE_V2_MODEL_RUNNER: '1'
   - VLLM_USE_RUST_FRONTEND: '0'
   - PYTORCH_CUDA_ALLOC_CONF: expandable_segments:False
   - PYTORCH_ALLOC_CONF: expandable_segments:False
@@ -113,9 +112,7 @@ containers:
   - '16384'
   - --enable-prefix-caching
   - --prefix-match-unit
-  - '128'
-  - --mamba-cache-mode
-  - align
+  - '1280'
   - --mamba-ssm-cache-dtype
   - float32
   - --no-enable-flashinfer-autotune
@@ -126,7 +123,10 @@ containers:
   - --additional-config
   - '{"decode_backend":"auto","kda_spec_decode_backend":"flashinfer"}'
   - --speculative-config
-  - '{"model":"/tinfoil/mpk/mpk-37e89ad461fa86eddb78d2552fc7ddcfff6a5543086c08c8d03164609b2a65ba","method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","attention_backend":"FLASHINFER_MLA","kv_cache_dtype":"fp8"}'
+  - '{"model":"/tinfoil/mpk/mpk-21feec967b8434c6c019534aa1035c70e70807282ba41113668d18d462a954af","method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard"}'
+  - --no-enable-extensible-kv-cache
+  - --prefill-schedule-interval
+  - '4'
   tmpfs:
     /tmp: size=1g,mode=1777,exec
     /root: size=20g,mode=0700,exec

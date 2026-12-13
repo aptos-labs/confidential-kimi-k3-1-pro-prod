@@ -12,21 +12,55 @@ CVM specification. It pins the Kimi K3.1 Pro model reference and MPK, the DSpark
 draft model and its MPK, the vLLM image digest, resource allocation, the
 container environment, and the complete vLLM command line.
 
-The vLLM image is Tinfoil's
+From v0.0.3 the vLLM image is built in this repository and pinned by digest. It
+is `vllm/vllm-openai:v0.35.0` (pinned by digest) with the patches in `patches/`
+and Tinfoil's inference sidecar. The patches are the two patches of Tinfoil's
 [`confidential-kimi-k3-1-pro`](https://github.com/tinfoilsh/confidential-kimi-k3-1-pro)
-v0.0.3 image, pinned by digest. Its environment and flags are Tinfoil's, with two
-additions and one removal: vLLM returns `X-Request-Id`, the model is also served
-as `moonshotai/Kimi-K3.1-Pro`, and vLLM does not take `mm_processor_kwargs` from
-requests (no `--trust-request-mm-kwargs`, from v0.0.2).
+image ported to v0.35.0, the NVLS multicast fallback of vLLM PR 65664, and one
+fix: the device-to-host copy thread selects the worker's GPU, so a
+tensor-parallel rank no longer opens a CUDA context on GPU 0. Releases v0.0.1
+and v0.0.2 used Tinfoil's v0.0.3 image.
+
+The environment and flags follow Tinfoil's release, with these differences:
+
+- vLLM returns `X-Request-Id`, and the model is also served as
+  `moonshotai/Kimi-K3.1-Pro`.
+- vLLM does not take `mm_processor_kwargs` from requests (no
+  `--trust-request-mm-kwargs`, from v0.0.2).
+- From v0.0.3: `VLLM_CONFIDENTIAL_COMPUTE=1` replaces `VLLM_DISABLE_UVA=1` and
+  `VLLM_USE_V2_MODEL_RUNNER=1` (v0.35.0 has only the V2 runner, and it turns UVA
+  off under confidential computing). The draft model is
+  `Inferact/Kimi-K3.1-Pro-DSpark`, with vLLM's default attention backend and KV
+  cache type for it. The prefix match unit is 1280 tokens (the block size of the
+  draft model's cache groups), the prefill schedule interval is 4, the
+  extensible KV cache is off, and `--mamba-cache-mode` is gone.
 
 The release workflow uses Tinfoil's pinned measurement action to publish a
 Sigstore-signed deployment record and expected TDX measurements. A verifier
 compares those expected measurements with a fresh quote from the live CVM and
 verifies the attested TLS/HPKE key binding.
 
+## The vLLM image
+
+The `Image` workflow builds `Dockerfile` for a pull request that changes an
+image input. It pushes
+`ghcr.io/aptos-labs/confidential-kimi-k3-1-pro-prod:sha-<commit>` and attests
+the build provenance. Each build has its own digest. A release pins the digest
+of the build that was tested on the production hardware, so a release does not
+rebuild the image.
+
+`patches/port_patches_035.py` checks the hash of every source file before it
+changes one, and it stops when an anchor does not match exactly once.
+`patches/patched-sha256.txt` holds the hashes of the patched files. The build
+fails when the result differs.
+
+The `Model pack id` workflow computes the `mpk` value of a model that fits on a
+hosted runner, such as the draft model, with Tinfoil's `modelwrap`.
+
 ## Release process
 
-1. Update the production `cvmctl` spec.
+1. Update the production `cvmctl` spec. If an image input changed, first build
+   the image in a pull request and test that build. The spec pins its digest.
 2. Export its exact measured runtime:
 
    ```bash
