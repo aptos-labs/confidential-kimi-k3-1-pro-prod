@@ -1,0 +1,77 @@
+# Computes the model pack id (the `mpk` value in tinfoil-config.yml) of a model with Tinfoil's modelwrap.
+#
+# A pack id depends only on the model bytes and the pack schema, so a hosted runner gives the id that
+# a build on the serving host gives. The main model does not fit on a hosted runner: only a small
+# model, such as a draft model, runs here.
+
+name: Model pack id
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pack-id.yml
+  workflow_dispatch:
+    inputs:
+      models:
+        description: One or more Hugging Face repo@commit, separated by spaces
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: pack-id-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # Default: the draft model that release v0.0.2 lists, then its successor. The id of the first one
+      # is in tinfoil-config.yml already, so a run that reports it as listed proves the method.
+      MODELS: >-
+        ${{ inputs.models ||
+        'Inferact/Kimi-K3.1-Pro-DSpark-preview@5e654fbe920278f228a89519b06b2680aa56480f
+        Inferact/Kimi-K3.1-Pro-DSpark@50f5a10c9385fb9a225c534dda8f7a1f5ae87110' }}
+      MODELWRAP_URL: https://github.com/tinfoilsh/modelwrap/releases/download/v0.3.0/modelwrap
+      MODELWRAP_SHA256: ecdaa47f6571621268ae3e9b66040259290084bb65fb6a14ef3f3978afcfd66e
+
+    steps:
+      - name: Free disk space for the model files
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch modelwrap
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/modelwrap" "$MODELWRAP_URL"
+          echo "$MODELWRAP_SHA256  $RUNNER_TEMP/modelwrap" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/modelwrap"
+
+      - name: Pack each model and report its id
+        run: |
+          set -euo pipefail
+          work=$RUNNER_TEMP/packs
+          for m in $MODELS; do
+            [[ $m =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[0-9a-f]{40}$ ]] || { echo "::error::not a repo@commit: $m"; exit 1; }
+            mkdir -p "$work"
+            "$RUNNER_TEMP/modelwrap" --schema 1 --output "$work/output" --cache "$work/cache" "$m"
+            id=$(sudo cat "$work/output/${m%@*}/${m#*@}.info")
+            [[ $id =~ ^[0-9a-f]{64}_[0-9]+_[0-9a-f-]{36}$ ]] || { echo "::error::unexpected pack id for $m"; exit 1; }
+            listed=no
+            if grep -qF "mpk: $id" tinfoil-config.yml; then listed=yes; fi
+            echo "$m -> $id (in tinfoil-config.yml: $listed)"
+            echo "| \`$m\` | \`$id\` | $listed |" >> "$RUNNER_TEMP/rows"
+            # The container writes as root, and the next model needs the disk space.
+            sudo rm -r -- "$work"
+          done
+          {
+            echo "| Model | Pack id | In tinfoil-config.yml |"
+            echo "| --- | --- | --- |"
+            cat "$RUNNER_TEMP/rows"
+          } >> "$GITHUB_STEP_SUMMARY"
