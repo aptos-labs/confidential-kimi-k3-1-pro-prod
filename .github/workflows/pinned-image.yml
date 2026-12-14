@@ -1,0 +1,79 @@
+# Checks that the image in tinfoil-config.yml is a build of this repository: it has build
+# provenance from the Image workflow, anyone can pull it, and the image inputs of the commit it
+# was built from equal the image inputs of the pull request.
+
+name: Pinned image
+
+on:
+  # No paths filter: main requires this check, and a required check that does not run blocks the merge.
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: pinned-image-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Pinned image  # the ruleset of main requires a check with this name
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read   # read the build provenance
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: true  # needed to fetch the commit that the image was built from
+
+      - name: Verify the pinned image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PULL_REQUEST_IMAGE: sha256:ce01b45bd02434e5408e6a68f067d2475ab861e1e1c8d955dfc48aaddee18899
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          image=$(awk '$1 == "image:" {print $2}' tinfoil-config.yml)
+          [ "$(grep -c . <<<"$image")" = 1 ] || fail "tinfoil-config.yml must list exactly one image"
+          [[ $image =~ ^ghcr\.io/([a-z0-9._/-]+)@(sha256:[0-9a-f]{64})$ ]] || fail "the image is not pinned by digest on ghcr.io: $image"
+          repo=${BASH_REMATCH[1]}
+          digest=${BASH_REMATCH[2]}
+          [ "$repo" = "$GITHUB_REPOSITORY" ] || fail "the image is not in the registry of this repository: $repo"
+
+          # The guest pulls the image with no login, so this check uses none.
+          token=$(curl -fsS --retry 3 "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -r .token)
+          manifest=$(curl -fsS --retry 3 -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+            "https://ghcr.io/v2/$repo/manifests/$digest") || fail "no pull without a login of one image manifest: $image"
+          config=$(jq -r .config.digest <<<"$manifest")
+          revision=$(curl -fsSL --retry 3 -H "Authorization: Bearer $token" "https://ghcr.io/v2/$repo/blobs/$config" \
+            | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+
+          gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/image.yml" --format json > "$RUNNER_TEMP/provenance.json" \
+            || fail "no build provenance from the Image workflow for $image"
+          signed=$(jq -r '.[0].verificationResult.statement.predicate.buildDefinition
+            | .externalParameters.workflow.ref + " " + .resolvedDependencies[0].digest.gitCommit' "$RUNNER_TEMP/provenance.json")
+          ref=${signed% *}
+          commit=${signed#* }
+
+          # A pull request run signs its temporary merge commit, and it built the head of the pull
+          # request: the revision label has that head. Every other run signs the commit that it built.
+          # Only the v0.0.3 image is from a pull request run: the Image workflow no longer has that trigger.
+          if [[ $ref == refs/pull/* ]]; then
+            [ "$digest" = "$PULL_REQUEST_IMAGE" ] || fail "the image is from a pull request run. The Image workflow builds on a push"
+            built=$revision
+          else
+            built=$commit
+            [ "$revision" = "$commit" ] || fail "the revision label ($revision) is not the signed commit ($commit)"
+          fi
+          [[ $built =~ ^[0-9a-f]{40}$ ]] || fail "the image names no source commit"
+
+          git fetch --quiet --no-tags --depth=1 origin "$built" || fail "the source commit $built is not in this repository"
+          git diff --quiet FETCH_HEAD HEAD -- Dockerfile .dockerignore patches \
+            || fail "the image inputs differ from commit $built. Build and test a new image, then pin its digest"
+
+          echo "\`$image\` was built from \`$built\` (signed: \`$ref\` at \`$commit\`). Its image inputs equal this pull request." >> "$GITHUB_STEP_SUMMARY"

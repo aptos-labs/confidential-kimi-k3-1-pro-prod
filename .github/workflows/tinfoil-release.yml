@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write       # push the release tag
-      actions: write        # dispatch tinfoil-release-publish.yml on the new tag
+      actions: write        # dispatch tinfoil-release-publish.yml and image-tag.yml on the new tag
 
     steps:
       - name: Checkout repository
@@ -49,3 +49,13 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           gh workflow run tinfoil-release-publish.yml --ref "$VERSION"
+
+      - name: Dispatch the image tag workflow on the new tag
+        # The release does not need the image tag, so a failure here must not fail the release run.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh workflow run image-tag.yml --ref "$VERSION"

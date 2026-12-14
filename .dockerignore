@@ -1,0 +1,5 @@
+**
+!Dockerfile
+!patches/
+!patches/port_patches_035.py
+!patches/patched-sha256.txt

@@ -1,0 +1,89 @@
+# Builds the vLLM image that tinfoil-config.yml pins by digest.
+#
+# A push that changes an image input builds and pushes the image. Each build has its own digest.
+# A release pins the digest of the build that was tested, so a release does not rebuild.
+
+name: Image
+
+on:
+  # Not pull_request: the commit of a pull request run is a temporary merge commit, and the build
+  # provenance would name it in place of the commit that was built.
+  push:
+    # A merge to main would build a digest that nobody tested.
+    branches-ignore:
+      - main
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - patches/**
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write       # push the image
+      id-token: write       # keyless signing of the build provenance
+      attestations: write   # publish the build provenance
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+
+    steps:
+      - name: Free disk space for the CUDA base image
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          docker image prune --all --force
+
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the image
+        id: build
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          # One image manifest and no index, so the digest below is the digest that tinfoil-config.yml pins.
+          provenance: false
+          sbom: false
+          # A new build of the same commit moves sha-<commit>. run-<id>-<attempt> never moves, so
+          # every pushed digest keeps a tag.
+          tags: |
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:run-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Report the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "\`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

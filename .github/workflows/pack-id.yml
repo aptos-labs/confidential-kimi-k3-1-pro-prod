@@ -1,0 +1,119 @@
+# Computes model pack ids (the `mpk` values in tinfoil-config.yml) with Tinfoil's modelwrap, and
+# fails when a model that tinfoil-config.yml lists does not get its listed id.
+#
+# A pack id depends only on the model bytes and the pack schema, so a hosted runner gives the id that
+# a build on the serving host gives. The main model does not fit on a hosted runner: the models in
+# NOT_CHECKED are reported and not checked.
+
+name: Model pack id
+
+on:
+  # No paths filter: main requires this check, and a required check that does not run blocks the merge.
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Hugging Face repo@commit, separated by spaces. Empty checks the models in tinfoil-config.yml
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: pack-id-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    name: Model pack id  # the ruleset of main requires a check with this name
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      MODELS: ${{ inputs.models }}
+      # Hugging Face repos that are too large for a hosted runner, separated by spaces. The list is
+      # explicit, so a wrong size in a listed id cannot skip the check of that id.
+      NOT_CHECKED: moonshotai/Kimi-K3.1-Pro
+      MODELWRAP_URL: https://github.com/tinfoilsh/modelwrap/releases/download/v0.3.0/modelwrap
+      MODELWRAP_SHA256: ecdaa47f6571621268ae3e9b66040259290084bb65fb6a14ef3f3978afcfd66e
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # the base of the pull request, for the comparison below
+
+      - name: Find out if the pull request changes a model
+        id: changed
+        run: |
+          # HEAD is the merge of the pull request into its base, and HEAD^1 is that base. When the
+          # comparison fails, 'run' stays unset and the steps below run.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- tinfoil-config.yml .github/workflows/pack-id.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "This pull request changes no model and not this check. Nothing to pack." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Free disk space for the model files
+        if: steps.changed.outputs.run != 'false'
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - name: Fetch modelwrap
+        if: steps.changed.outputs.run != 'false'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/modelwrap" "$MODELWRAP_URL"
+          echo "$MODELWRAP_SHA256  $RUNNER_TEMP/modelwrap" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/modelwrap"
+
+      - name: Pack each model and check its id
+        if: steps.changed.outputs.run != 'false'
+        run: |
+          set -euo pipefail
+          work=$RUNNER_TEMP/packs
+          rows=$RUNNER_TEMP/rows
+          : > "$rows"
+          # One line for each model: repo@commit and the listed pack id. '-' is a model from the input,
+          # which has no listed id.
+          if [ -n "$MODELS" ]; then
+            list=$(for m in $MODELS; do echo "$m -"; done)
+          else
+            list=$(awk '$1 == "repo:" {repo = $2} $1 == "mpk:" {print repo, $2}' tinfoil-config.yml)
+          fi
+          [ -n "$list" ] || { echo "::error::no model to pack"; exit 1; }
+          failed=0
+          # modelwrap must not read the list, so the list is on descriptor 3.
+          while read -r m listed <&3; do
+            [[ $m =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[0-9a-f]{40}$ ]] || { echo "::error::not a repo@commit: $m"; exit 1; }
+            if [ "$listed" != - ]; then
+              [[ $listed =~ ^[0-9a-f]{64}_[0-9]+_[0-9a-f-]{36}$ ]] || { echo "::error::not a pack id for $m: $listed"; exit 1; }
+              if [[ " $NOT_CHECKED " == *" ${m%@*} "* ]]; then
+                echo "$m: not checked, the model is too large for a hosted runner"
+                echo "| \`$m\` | not computed | not checked: the model is too large for a hosted runner |" >> "$rows"
+                continue
+              fi
+            fi
+            mkdir -p "$work"
+            "$RUNNER_TEMP/modelwrap" --schema 1 --output "$work/output" --cache "$work/cache" "$m"
+            id=$(sudo cat "$work/output/${m%@*}/${m#*@}.info")
+            [[ $id =~ ^[0-9a-f]{64}_[0-9]+_[0-9a-f-]{36}$ ]] || { echo "::error::unexpected pack id for $m"; exit 1; }
+            if [ "$listed" = - ]; then
+              result="not in tinfoil-config.yml"
+              if grep -qF "mpk: $id" tinfoil-config.yml; then result="in tinfoil-config.yml"; fi
+            elif [ "$id" = "$listed" ]; then
+              result="equals the listed id"
+            else
+              result="DIFFERS from the listed id"
+              failed=1
+              echo "::error::$m gives the pack id $id, and tinfoil-config.yml lists $listed"
+            fi
+            echo "$m -> $id ($result)"
+            echo "| \`$m\` | \`$id\` | $result |" >> "$rows"
+            # The container writes as root, and the next model needs the disk space.
+            sudo rm -r -- "$work"
+          done 3<<<"$list"
+          {
+            echo "| Model | Pack id | Result |"
+            echo "| --- | --- | --- |"
+            cat "$rows"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"

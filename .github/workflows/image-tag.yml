@@ -1,0 +1,83 @@
+# Tags the image that tinfoil-config.yml pins with the release version, so the image of a release
+# keeps a tag that never moves. Tinfoil Release dispatches this workflow on the new release tag.
+# To run it by hand, choose a release tag as the ref.
+
+name: Image tag
+
+run-name: Tag the image of ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: image-tag-${{ github.ref_name }}
+
+jobs:
+  tag:
+    # The name of the release tag becomes the image tag.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write   # add a tag to the image
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag the pinned image with the release version
+        env:
+          ACTOR: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a release version: $VERSION"
+          image=$(awk '$1 == "image:" {print $2}' tinfoil-config.yml)
+          [ "$(grep -c . <<<"$image")" = 1 ] || fail "tinfoil-config.yml must list exactly one image"
+          [[ $image =~ ^ghcr\.io/([a-z0-9._/-]+)@(sha256:[0-9a-f]{64})$ ]] || fail "the image is not pinned by digest on ghcr.io: $image"
+          repo=${BASH_REMATCH[1]}
+          digest=${BASH_REMATCH[2]}
+          [ "$repo" = "$GITHUB_REPOSITORY" ] || fail "the image is not in the registry of this repository: $repo"
+
+          token=$(curl -fsS --retry 3 -u "$ACTOR:$REGISTRY_PASSWORD" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push" | jq -r .token)
+          echo "::add-mask::$token"
+          auth="Authorization: Bearer $token"
+          accept="Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+          url=https://ghcr.io/v2/$repo/manifests
+          # Sets 'now' to the digest of the version tag, or to 'absent'. Only a 404 means absent:
+          # any other error stops the run, so an error cannot move a tag that exists.
+          read_tag() {
+            local code
+            code=$(curl -sS --retry 3 -I -o "$RUNNER_TEMP/tag-headers" -w '%{http_code}' -H "$auth" -H "$accept" "$url/$VERSION")
+            case $code in
+              200) now=$(tr -d '\r' < "$RUNNER_TEMP/tag-headers" | awk 'tolower($1) == "docker-content-digest:" {print $2}') ;;
+              404) now=absent ;;
+              *) fail "the registry answered $code for $repo:$VERSION" ;;
+            esac
+          }
+
+          read_tag
+          if [ "$now" = "$digest" ]; then
+            echo "$repo:$VERSION is $digest already"
+            exit 0
+          fi
+          [ "$now" = absent ] || fail "$repo:$VERSION exists and is '$now'. A release tag never moves"
+
+          # The registry stores the same manifest bytes under the new tag, so the digest stays.
+          manifest=$RUNNER_TEMP/manifest.json
+          curl -fsS --retry 3 -H "$auth" -H "$accept" -o "$manifest" "$url/$digest"
+          [ "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" = "$digest" ] || fail "the registry returned other bytes for $digest"
+          curl -fsS --retry 3 -X PUT -H "$auth" -H "Content-Type: $(jq -r .mediaType "$manifest")" \
+            --data-binary "@$manifest" "$url/$VERSION"
+          read_tag
+          [ "$now" = "$digest" ] || fail "$repo:$VERSION is '$now' after the push, not $digest"
+          echo "\`$repo:$VERSION\` is \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
