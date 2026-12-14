@@ -5,13 +5,8 @@
 name: Pinned image
 
 on:
+  # No paths filter: main requires this check, and a required check that does not run blocks the merge.
   pull_request:
-    paths:
-      - tinfoil-config.yml
-      - Dockerfile
-      - .dockerignore
-      - patches/**
-      - .github/workflows/pinned-image.yml
 
 permissions: {}
 
@@ -21,6 +16,7 @@ concurrency:
 
 jobs:
   verify:
+    name: Pinned image  # the ruleset of main requires a check with this name
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -8,10 +8,8 @@
 name: Model pack id
 
 on:
+  # No paths filter: main requires this check, and a required check that does not run blocks the merge.
   pull_request:
-    paths:
-      - tinfoil-config.yml
-      - .github/workflows/pack-id.yml
   workflow_dispatch:
     inputs:
       models:
@@ -26,6 +24,7 @@ concurrency:
 
 jobs:
   pack:
+    name: Model pack id  # the ruleset of main requires a check with this name
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -39,21 +38,35 @@ jobs:
       MODELWRAP_SHA256: ecdaa47f6571621268ae3e9b66040259290084bb65fb6a14ef3f3978afcfd66e
 
     steps:
-      - name: Free disk space for the model files
-        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
-
       - name: Checkout repository
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2  # the base of the pull request, for the comparison below
+
+      - name: Find out if the pull request changes a model
+        id: changed
+        run: |
+          # HEAD is the merge of the pull request into its base, and HEAD^1 is that base. When the
+          # comparison fails, 'run' stays unset and the steps below run.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- tinfoil-config.yml .github/workflows/pack-id.yml; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "This pull request changes no model and not this check. Nothing to pack." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Free disk space for the model files
+        if: steps.changed.outputs.run != 'false'
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
 
       - name: Fetch modelwrap
+        if: steps.changed.outputs.run != 'false'
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/modelwrap" "$MODELWRAP_URL"
           echo "$MODELWRAP_SHA256  $RUNNER_TEMP/modelwrap" | sha256sum -c
           chmod +x "$RUNNER_TEMP/modelwrap"
 
       - name: Pack each model and check its id
+        if: steps.changed.outputs.run != 'false'
         run: |
           set -euo pipefail
           work=$RUNNER_TEMP/packs

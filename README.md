@@ -59,11 +59,10 @@ fails when the result differs. The build runs no test of the patched code: the
 runs on the production hardware are its only behavior test. The porter's
 `uva-env` group is opt-in, and the build does not apply it.
 
-The `Pinned image` workflow checks a pull request that changes
-`tinfoil-config.yml` or an image input. The pinned image must have build
-provenance from the `Image` workflow, anyone must be able to pull it, and the
-image inputs of the commit it was built from must equal the image inputs of the
-pull request.
+The `Pinned image` workflow checks every pull request. The pinned image must
+have build provenance from the `Image` workflow, anyone must be able to pull
+it, and the image inputs of the commit it was built from must equal the image
+inputs of the pull request.
 
 `Tinfoil Release` starts the `Image tag` workflow, which tags the pinned image
 with the release version. Do not delete old or untagged image versions from the
@@ -80,8 +79,15 @@ was built.
 
 The `Model pack id` workflow computes the `mpk` value of each listed model that
 fits on a hosted runner (the draft model) with Tinfoil's `modelwrap`. It fails
-when the result differs from `tinfoil-config.yml`, and it runs for a pull
-request that changes `tinfoil-config.yml`.
+when the result differs from `tinfoil-config.yml`. It runs for every pull
+request, and it packs only when the pull request changes `tinfoil-config.yml`
+or the workflow.
+
+The `required checks` ruleset makes `Pinned image` and `Model pack id` required
+on `main`: a pull request cannot merge before both pass, and `main` refuses a
+push of a commit that did not pass both. The ruleset matches the job names, and
+neither workflow has a `paths` filter, because a required check that does not
+run blocks the merge.
 
 ## Release process
 
