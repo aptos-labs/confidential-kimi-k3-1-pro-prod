@@ -18,8 +18,10 @@ and Tinfoil's inference sidecar. The patches are the two patches of Tinfoil's
 [`confidential-kimi-k3-1-pro`](https://github.com/tinfoilsh/confidential-kimi-k3-1-pro)
 image ported to v0.35.0, the NVLS multicast fallback of vLLM PR 65664, and one
 fix: the device-to-host copy thread selects the worker's GPU, so a
-tensor-parallel rank no longer opens a CUDA context on GPU 0. Releases v0.0.1
-and v0.0.2 used Tinfoil's v0.0.3 image.
+tensor-parallel rank no longer opens a CUDA context on GPU 0. The
+`VLLM_DISABLE_UVA` part of Tinfoil's first patch is not applied: v0.35.0 turns
+UVA off under confidential computing by itself. Releases v0.0.1 and v0.0.2 used
+Tinfoil's v0.0.3 image.
 
 The environment and flags follow Tinfoil's release, with these differences:
 
@@ -42,25 +44,50 @@ verifies the attested TLS/HPKE key binding.
 
 ## The vLLM image
 
-The `Image` workflow builds `Dockerfile` for a pull request that changes an
-image input. It pushes
-`ghcr.io/aptos-labs/confidential-kimi-k3-1-pro-prod:sha-<commit>` and attests
-the build provenance. Each build has its own digest. A release pins the digest
-of the build that was tested on the production hardware, so a release does not
-rebuild the image.
+The `Image` workflow builds `Dockerfile` when a push to a branch other than
+`main` changes an image input. It pushes
+`ghcr.io/aptos-labs/confidential-kimi-k3-1-pro-prod` with the tags
+`sha-<commit>` and `run-<run id>-<attempt>`, and attests the build provenance.
+Each build has its own digest, also for the same commit. A release pins the
+digest of the build that was tested on the production hardware, so a release
+does not rebuild the image.
 
 `patches/port_patches_035.py` checks the hash of every source file before it
 changes one, and it stops when an anchor does not match exactly once.
 `patches/patched-sha256.txt` holds the hashes of the patched files. The build
-fails when the result differs.
+fails when the result differs. The build runs no test of the patched code: the
+runs on the production hardware are its only behavior test. The porter's
+`uva-env` group is opt-in, and the build does not apply it.
 
-The `Model pack id` workflow computes the `mpk` value of a model that fits on a
-hosted runner, such as the draft model, with Tinfoil's `modelwrap`.
+The `Pinned image` workflow checks a pull request that changes
+`tinfoil-config.yml` or an image input. The pinned image must have build
+provenance from the `Image` workflow, anyone must be able to pull it, and the
+image inputs of the commit it was built from must equal the image inputs of the
+pull request.
+
+`Tinfoil Release` starts the `Image tag` workflow, which tags the pinned image
+with the release version. Do not delete old or untagged image versions from the
+registry: a production guest pulls its image by digest at every boot.
+
+The v0.0.3 image (`sha256:ce01b45b…`) is from a pull request run, so its build
+provenance names the temporary merge commit of that run:
+`f40897425813510e0750d2068bfe023434057f71` (`refs/pull/2/merge`), which is
+commit `9b0d9835b41be37ff5fed1c3a33561680187a889` merged into
+`49f1ab60dbebfcc04fa134084aba95b518f6632e`. The image was built from
+`9b0d9835…`, and its `org.opencontainers.image.revision` label names that
+commit. Later builds run on a push, and their provenance names the commit that
+was built.
+
+The `Model pack id` workflow computes the `mpk` value of each listed model that
+fits on a hosted runner (the draft model) with Tinfoil's `modelwrap`. It fails
+when the result differs from `tinfoil-config.yml`, and it runs for a pull
+request that changes `tinfoil-config.yml`.
 
 ## Release process
 
-1. Update the production `cvmctl` spec. If an image input changed, first build
-   the image in a pull request and test that build. The spec pins its digest.
+1. Update the production `cvmctl` spec. If an image input changed, first push
+   the change to a branch, which builds the image, and test that build. The
+   spec pins its digest.
 2. Export its exact measured runtime:
 
    ```bash
