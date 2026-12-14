@@ -2,8 +2,8 @@
 # fails when a model that tinfoil-config.yml lists does not get its listed id.
 #
 # A pack id depends only on the model bytes and the pack schema, so a hosted runner gives the id that
-# a build on the serving host gives. The main model does not fit on a hosted runner: a listed model
-# with a pack above MAX_PACK_BYTES is reported and not checked.
+# a build on the serving host gives. The main model does not fit on a hosted runner: the models in
+# NOT_CHECKED are reported and not checked.
 
 name: Model pack id
 
@@ -32,8 +32,9 @@ jobs:
       contents: read
     env:
       MODELS: ${{ inputs.models }}
-      # 16 GiB: a pack build needs about twice the pack size on disk.
-      MAX_PACK_BYTES: 17179869184
+      # Hugging Face repos that are too large for a hosted runner, separated by spaces. The list is
+      # explicit, so a wrong size in a listed id cannot skip the check of that id.
+      NOT_CHECKED: moonshotai/Kimi-K3.1-Pro
       MODELWRAP_URL: https://github.com/tinfoilsh/modelwrap/releases/download/v0.3.0/modelwrap
       MODELWRAP_SHA256: ecdaa47f6571621268ae3e9b66040259290084bb65fb6a14ef3f3978afcfd66e
 
@@ -71,10 +72,10 @@ jobs:
           while read -r m listed <&3; do
             [[ $m =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[0-9a-f]{40}$ ]] || { echo "::error::not a repo@commit: $m"; exit 1; }
             if [ "$listed" != - ]; then
-              [[ $listed =~ ^[0-9a-f]{64}_([0-9]+)_[0-9a-f-]{36}$ ]] || { echo "::error::not a pack id for $m: $listed"; exit 1; }
-              if [ "${BASH_REMATCH[1]}" -gt "$MAX_PACK_BYTES" ]; then
-                echo "$m: not checked, the listed pack has ${BASH_REMATCH[1]} bytes"
-                echo "| \`$m\` | not computed | not checked: the pack is too large for a hosted runner |" >> "$rows"
+              [[ $listed =~ ^[0-9a-f]{64}_[0-9]+_[0-9a-f-]{36}$ ]] || { echo "::error::not a pack id for $m: $listed"; exit 1; }
+              if [[ " $NOT_CHECKED " == *" ${m%@*} "* ]]; then
+                echo "$m: not checked, the model is too large for a hosted runner"
+                echo "| \`$m\` | not computed | not checked: the model is too large for a hosted runner |" >> "$rows"
                 continue
               fi
             fi

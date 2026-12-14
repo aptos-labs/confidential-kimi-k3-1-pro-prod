@@ -36,6 +36,7 @@ jobs:
       - name: Verify the pinned image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PULL_REQUEST_IMAGE: sha256:ce01b45bd02434e5408e6a68f067d2475ab861e1e1c8d955dfc48aaddee18899
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
@@ -65,7 +66,9 @@ jobs:
 
           # A pull request run signs its temporary merge commit, and it built the head of the pull
           # request: the revision label has that head. Every other run signs the commit that it built.
+          # Only the v0.0.3 image is from a pull request run: the Image workflow no longer has that trigger.
           if [[ $ref == refs/pull/* ]]; then
+            [ "$digest" = "$PULL_REQUEST_IMAGE" ] || fail "the image is from a pull request run. The Image workflow builds on a push"
             built=$revision
           else
             built=$commit

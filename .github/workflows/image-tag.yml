@@ -49,20 +49,28 @@ jobs:
 
           token=$(curl -fsS --retry 3 -u "$ACTOR:$REGISTRY_PASSWORD" \
             "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push" | jq -r .token)
+          echo "::add-mask::$token"
           auth="Authorization: Bearer $token"
           accept="Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
           url=https://ghcr.io/v2/$repo/manifests
-          tag_digest() {
-            curl -sS --retry 3 -I -H "$auth" -H "$accept" "$url/$VERSION" | tr -d '\r' \
-              | awk 'tolower($1) == "docker-content-digest:" {print $2}'
+          # Sets 'now' to the digest of the version tag, or to 'absent'. Only a 404 means absent:
+          # any other error stops the run, so an error cannot move a tag that exists.
+          read_tag() {
+            local code
+            code=$(curl -sS --retry 3 -I -o "$RUNNER_TEMP/tag-headers" -w '%{http_code}' -H "$auth" -H "$accept" "$url/$VERSION")
+            case $code in
+              200) now=$(tr -d '\r' < "$RUNNER_TEMP/tag-headers" | awk 'tolower($1) == "docker-content-digest:" {print $2}') ;;
+              404) now=absent ;;
+              *) fail "the registry answered $code for $repo:$VERSION" ;;
+            esac
           }
 
-          now=$(tag_digest)
+          read_tag
           if [ "$now" = "$digest" ]; then
             echo "$repo:$VERSION is $digest already"
             exit 0
           fi
-          [ -z "$now" ] || fail "$repo:$VERSION exists and is $now. A release tag never moves"
+          [ "$now" = absent ] || fail "$repo:$VERSION exists and is '$now'. A release tag never moves"
 
           # The registry stores the same manifest bytes under the new tag, so the digest stays.
           manifest=$RUNNER_TEMP/manifest.json
@@ -70,5 +78,6 @@ jobs:
           [ "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" = "$digest" ] || fail "the registry returned other bytes for $digest"
           curl -fsS --retry 3 -X PUT -H "$auth" -H "Content-Type: $(jq -r .mediaType "$manifest")" \
             --data-binary "@$manifest" "$url/$VERSION"
-          [ "$(tag_digest)" = "$digest" ] || fail "$repo:$VERSION is not $digest after the push"
+          read_tag
+          [ "$now" = "$digest" ] || fail "$repo:$VERSION is '$now' after the push, not $digest"
           echo "\`$repo:$VERSION\` is \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
