@@ -9,13 +9,20 @@ ENV VLLM_CONFIDENTIAL_COMPUTE=1 \
 
 # The porter stops the build when a source file is not v0.35.0 or an anchor does not match once.
 # patched-sha256.txt holds the hashes of the patched files in the image that was tested on the GPUs.
+# The patched vLLM imports kimi_exit_record, so the file goes next to the vllm package.
+# /var/lib/kimi-exit is the mount point of the exit record volume: the root filesystem is read-only.
 COPY patches/ /tmp/patches/
 RUN python3 /tmp/patches/port_patches_035.py && \
-    cd "$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')/vllm" && \
+    cd "$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')" && \
+    cp /tmp/patches/kimi_exit_record.py kimi_exit_record.py && \
+    cd vllm && \
     sha256sum -c /tmp/patches/patched-sha256.txt && \
+    python3 -I -c 'import kimi_exit_record' && \
+    mkdir -p /var/lib/kimi-exit && \
     rm -rf /tmp/patches
 
-# The CVM shim reaches vLLM through Tinfoil's inference sidecar.
+# The CVM shim reaches vLLM through Tinfoil's inference sidecar. The sidecar stays process 1.
+# It starts the exit recorder, and the recorder starts vLLM.
 COPY --from=sidecar /inference-sidecar /opt/tinfoil/inference-sidecar
-ENTRYPOINT ["/opt/tinfoil/inference-sidecar", "vllm", "serve"]
+ENTRYPOINT ["/opt/tinfoil/inference-sidecar", "python3", "-I", "-m", "kimi_exit_record", "vllm", "serve"]
 CMD []

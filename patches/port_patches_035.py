@@ -19,6 +19,10 @@ Edit groups:
   GPU first. A new thread starts on device 0, and v0.35.0 switches back to device 0 when the thread
   leaves its stream block. That creates a device 0 context in every TP rank: 698 MiB each under
   CC, 4.9 GiB on GPU 0 with 8 ranks. GPU 0 then runs out of memory at 32 streams.
+- exit-record: engine/utils.py, core_client.py, multiproc_executor.py and instrumentator/metrics.py.
+  Call kimi_exit_record (a file of this directory, which the Dockerfile installs) when an engine
+  process or a worker process dies, and export the record of the last run in /metrics. The calls
+  pass integers only, and kimi_exit_record catches its own errors.
 - uva-env (only with --with uva-env): envs.py and platform_utils.py. Add VLLM_DISABLE_UVA.
   v0.35.0 already disables UVA under CC (VLLM_CONFIDENTIAL_COMPUTE), so this only keeps the old
   variable name meaningful.
@@ -41,6 +45,10 @@ ORIGINAL_SHA256 = {
     "v1/core/sched/scheduler.py": "8a16b4f3f01c341efb5944aaf35dc62a7d97eb7394fa81e28cb52ddb69ef548b",
     "models/kimi_k3/nvidia/kda.py": "f1858ba1839f2e349dfe608a985acddbeed458d830c962443af0610dce883d63",
     "v1/conf_compute_utils.py": "63147d0c349538b67439b8c9d0984e3ddfa411dceca7a3ea376167aa46feeebe",
+    "v1/engine/utils.py": "f653951f2ad7f84b43147ae886aebcdc274bc10dbe4c18374faf6a42c5f2313f",
+    "v1/engine/core_client.py": "94a7f54a3ed0e4a7e0ac406c885b2c896547efab8f88148c55e13fbc9372e173",
+    "v1/executor/multiproc_executor.py": "db7a098805c586c9f1c06c939bb919d1804010b501177997e9d74dba9a47bbf9",
+    "entrypoints/serve/instrumentator/metrics.py": "b351fdb9124a781655fa43048d642784519e900917db3e4166e4a00e2a0e39bd",
 }
 
 ENVS_TYPE_ANCHOR = "    VLLM_ROCM_FP8_MFMA_PAGE_ATTN: bool = False\n"
@@ -191,6 +199,57 @@ EDITS = {
                 "        # would switch back to it and create a device 0 context.\n"
                 "        torch.cuda.set_device(src.device)\n"
                 "        # Sleep until the producer is done, so the host-synchronous copy only\n",
+            ),
+        ],
+    },
+    "exit-record": {
+        "v1/engine/utils.py": [
+            ("import msgspec\nimport zmq\n", "import kimi_exit_record\nimport msgspec\nimport zmq\n"),
+            (
+                "                    self.failed_proc_name = proc.name\n",
+                "                    self.failed_proc_name = proc.name\n"
+                "                    kimi_exit_record.note_engine_exit(proc.pid)\n",
+            ),
+            (
+                "                finished = launch.engine_manager.finished_procs()\n",
+                "                finished = launch.engine_manager.finished_procs()\n"
+                "                for exitcode in finished.values():\n"
+                '                    kimi_exit_record.note_exit_code("engine", exitcode)\n',
+            ),
+        ],
+        "v1/engine/core_client.py": [
+            (
+                "import msgspec\nimport msgspec.msgpack\n",
+                "import kimi_exit_record\nimport msgspec\nimport msgspec.msgpack\n",
+            ),
+            (
+                "        if len(frames) == 1 and (frames[0].buffer == EngineCoreProc.ENGINE_CORE_DEAD):\n"
+                "            self.engine_dead = True\n",
+                "        if len(frames) == 1 and (frames[0].buffer == EngineCoreProc.ENGINE_CORE_DEAD):\n"
+                "            self.engine_dead = True\n"
+                "            kimi_exit_record.note_engine_dead()\n",
+            ),
+        ],
+        "v1/executor/multiproc_executor.py": [
+            (
+                "import cloudpickle\nimport torch\n",
+                "import cloudpickle\nimport kimi_exit_record\nimport torch\n",
+            ),
+            (
+                "            proc = next(h.proc for h in workers if h.proc.sentinel == died[0])\n",
+                "            proc = next(h.proc for h in workers if h.proc.sentinel == died[0])\n"
+                '            kimi_exit_record.note_exit_code("worker", proc.exitcode)\n',
+            ),
+        ],
+        "entrypoints/serve/instrumentator/metrics.py": [
+            (
+                "import prometheus_client\nimport regex as re\n",
+                "import kimi_exit_record\nimport prometheus_client\nimport regex as re\n",
+            ),
+            (
+                "    registry = get_prometheus_registry()\n",
+                "    registry = get_prometheus_registry()\n"
+                "    kimi_exit_record.register_metrics(registry)\n",
             ),
         ],
     },

@@ -3,3 +3,4 @@
 !patches/
 !patches/port_patches_035.py
 !patches/patched-sha256.txt
+!patches/kimi_exit_record.py

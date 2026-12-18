@@ -130,6 +130,8 @@ containers:
   tmpfs:
     /tmp: size=1g,mode=1777,exec
     /root: size=20g,mode=0700,exec
+  volumes:
+  - kimi-exit:/var/lib/kimi-exit
   healthcheck:
     test:
     - CMD
