@@ -59,6 +59,14 @@ fails when the result differs. The build runs no test of the patched code: the
 runs on the production hardware are its only behavior test. The porter's
 `uva-env` group is opt-in, and the build does not apply it.
 
+The porter's `exit-record` group and `patches/kimi_exit_record.py` add the exit
+record (see below). `tests/` holds the unit tests of `kimi_exit_record.py`. The
+tests are not image inputs. Run them with:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 The `Pinned image` workflow checks every pull request. The pinned image must
 have build provenance from the `Image` workflow, anyone must be able to pull
 it, and the image inputs of the commit it was built from must equal the image
@@ -88,6 +96,47 @@ on `main`: a pull request cannot merge before both pass, and `main` refuses a
 push of a commit that did not pass both. The ruleset matches the job names, and
 neither workflow has a `paths` filter, because a required check that does not
 run blocks the merge.
+
+## The exit record
+
+Docker clears a container's exit code when it restarts the container, and the
+guest keeps no container output. The exit record keeps the exit status of one
+vLLM run and shows it in `/metrics` of the next run.
+
+- The image starts vLLM through a recorder: Tinfoil's sidecar starts
+  `kimi_exit_record`, and the recorder starts vLLM. The recorder relays SIGTERM
+  and SIGINT, and it exits with vLLM's status.
+- When vLLM ends, the recorder writes one file to the `kimi-exit` volume
+  (`/var/lib/kimi-exit`). The volume stays when Docker restarts the container.
+  It does not stay when the guest restarts.
+- At the next start, the recorder moves the record out of the volume and
+  empties the volume. vLLM then exports the record as gauges.
+- The patched vLLM adds three values to the record: the exit status of an
+  engine process that died, the exit status of the first worker process that
+  died, and a flag when the engine reported a fatal error.
+
+| Gauge | Value |
+| --- | --- |
+| `kimi_last_exit_code` | Exit status of the vLLM API process. 128 + signal number after a signal. |
+| `kimi_last_exit_signal` | Signal that ended the vLLM API process. 0 for none. |
+| `kimi_last_exit_stop_signal` | Last signal that the recorder relayed before the exit. 0 for none. |
+| `kimi_last_exit_time_seconds` | Unix time of the exit. |
+| `kimi_last_exit_oom_kills` | Processes of the container that the OOM killer killed during the run. |
+| `kimi_last_exit_engine_code`, `kimi_last_exit_engine_signal` | Exit status and signal of the engine process. |
+| `kimi_last_exit_engine_dead_message` | 1 when the engine reported a fatal error to the API process. |
+| `kimi_last_exit_worker_code`, `kimi_last_exit_worker_signal` | Exit status and signal of the first worker process that died. |
+
+The first four gauges are in every record. Each other gauge is absent when its
+value is not known. With no record there are no `kimi_last_exit_*` series. That
+is the case after a guest start, and after an exit that the recorder could not
+record, for example a SIGKILL of the whole container.
+
+The record holds integers only, one `name value` line for each value. The
+recorder and vLLM read it with the same parser: each value has a fixed range,
+and one unexpected byte makes the parser refuse the whole file. No log line and
+no error text goes into the record or into `/metrics`. The gauges are in
+`/metrics` only, which needs authentication. The public status page does not
+change.
 
 ## Release process
 
